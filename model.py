@@ -1,0 +1,115 @@
+import numpy as np
+import layers
+
+
+class conv_block:
+    def __init__(self, C_in, C_out,f=3, stride=1, pad="same"):
+        self.conv1 = layers.conv(C_in, C_out, f, pad, stride)
+        self.relu1 = layers.ReLU()
+        self.conv2 = layers.conv(C_out, C_out, f, pad, stride)
+        self.relu2 = layers.ReLU()
+
+    def forward(self, X):
+        X = self.conv1.forward(X)
+        X = self.relu1.forward(X)
+        X = self.conv2.forward(X)
+        X = self.relu2.forward(X)
+        return X
+
+    def backward(self, d_out):
+        d_out = self.relu2.backward(d_out)
+        d_out = self.conv2.backward(d_out)
+        d_out = self.relu1.backward(d_out)
+        d_out = self.conv1.backward(d_out)
+        return d_out
+
+
+
+
+class unet:
+    def __init__(self):
+        #contracting path
+        self.conv1 = conv_block(1, 16, f=3, stride=1, pad="same")
+        self.maxpool1 = layers.maxpool()
+
+        self.conv2 = conv_block(16, 32, f=3, stride=1, pad="same")
+        self.maxpool2 = layers.maxpool()
+
+        self.conv3 = conv_block(32, 64, f=3, stride=1, pad="same")
+        self.maxpool3 = layers.maxpool()
+
+        self.conv4 = conv_block(64, 128, f=3, stride=1, pad="same")
+        self.maxpool4 = layers.maxpool()
+
+
+        #bottleneck
+        self.conv5 = conv_block(128, 256, f=3, stride=1, pad="same")
+        self.upconv1 = layers.upconv(256, 128, f=2, stride=2)
+
+
+        #expanding path
+
+        self.conv6 = conv_block(256, 128, f=3, stride=1, pad="same")
+        self.upconv2 = layers.upconv(128, 64, f=2, stride=2)
+
+        self.conv7 = conv_block(128, 64, f=3, stride=1, pad="same")
+        self.upconv3 = layers.upconv(64, 32, f=2, stride=2)
+
+        self.conv8 = conv_block(64, 32, f=3, stride=1, pad="same")
+        self.upconv4 = layers.upconv(32, 16, f=2, stride=2)
+
+        self.conv9 = conv_block(32, 16, f=3, stride=1, pad="same")
+
+        #final 1x1 conv and sigmoid 
+        self.conv1x1 = layers.conv(16, 1, f=1, stride=1, pad="none")
+        self.sigmoid = layers.sigmoid()
+
+
+
+    def forward(self, X):
+        #contracting path
+        c1 = self.conv1.forward(X)
+        m1 = self.maxpool1.forward(c1)
+
+        c2 = self.conv2.forward(m1)
+        m2 = self.maxpool2.forward(c2)
+
+        c3 = self.conv3.forward(m2)
+        m3 = self.maxpool3.forward(c3)
+
+        c4 = self.conv4.forward(m3)
+        m4 = self.maxpool4.forward(c4)
+
+
+
+        #bottleneck
+        c5 = self.conv5.forward(m4)
+        u1 = self.upconv1.forward(c5)
+
+
+
+        #expanding path
+        u1 = np.concatenate([u1, c4], axis=1)
+        c6 = self.conv6.forward(u1)
+        u2 = self.upconv2.forward(c6)
+
+        u2 = np.concatenate([u2, c3], axis=1)
+        c7 = self.conv7.forward(u2)
+        u3 = self.upconv3.forward(c7)
+
+        u3 = np.concatenate([u3, c2], axis=1)
+        c8 = self.conv8.forward(u3)
+        u4 = self.upconv4.forward(c8)
+
+        u4 = np.concatenate([u4, c1], axis=1)
+        c9 = self.conv9.forward(u4)
+
+
+        #final 1x1 conv and sigmoid
+        out = self.conv1x1.forward(c9)
+        out = self.sigmoid.forward(out)
+
+        return out
+
+    def backward(self, d_out):
+        

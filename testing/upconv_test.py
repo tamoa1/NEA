@@ -41,3 +41,69 @@ class TestUpConv:
 
         with pytest.raises(ValueError):
             self.upconv_layer.forward(A)
+
+
+    def test_backward_normal(self):
+        A = np.array([[[[1, 2],
+                        [3, 4]]]])
+
+        d_out = np.array([[[[1, 1, 1, 1],
+                            [1, 1, 1, 1],
+                            [1, 1, 1, 1],
+                            [1, 1, 1, 1]]]])
+        
+        self.upconv_layer.forward(A)
+
+        dX = self.upconv_layer.backward(d_out)
+
+
+
+        expected_dX = np.array([[[[4, 4],
+                                  [4, 4]]]])
+
+
+        expected_dW = np.array([[[[10, 10],
+                                  [10, 10]]]])
+
+        assert dX.shape == (1, 1, 2, 2)
+        assert self.upconv_layer._dW.shape == (1, 1, 2, 2)
+        assert self.upconv_layer._db.shape == (1,)
+        assert np.array_equal(self.upconv_layer._dW, expected_dW)
+        assert np.array_equal(self.upconv_layer._db, np.array([16]))
+        assert np.array_equal(dX, expected_dX)
+
+
+    def test_backward_boundary(self):
+        A = np.array([[[[1]]]])
+
+        d_out = np.array([[[[1, 2],
+                            [3, 4]]]])
+
+        self.upconv_layer._W = np.array([[[[1, 2],
+                                            [3, 4]]]])
+
+        out = self.upconv_layer.forward(A)
+
+        dX = self.upconv_layer.backward(d_out)
+        expected_dX = np.array([[[[30]]]])
+
+        expected_dW = np.array([[[[1, 2],
+                                  [3, 4]]]])
+
+        assert dX.shape == (1, 1, 1, 1)
+        assert self.upconv_layer._dW.shape == (1, 1, 2, 2)
+        assert self.upconv_layer._db.shape == (1,)
+        assert np.array_equal(self.upconv_layer._dW, expected_dW)
+        assert np.array_equal(self.upconv_layer._db, np.array([10]))
+        assert np.array_equal(dX, expected_dX)
+
+
+    def test_backward_erroneous(self):
+        A = np.zeros((1, 1, 256, 64))
+
+        d_out = np.full((1, 1, 512, 128), np.nan)
+
+        self.upconv_layer.forward(A)
+
+        with pytest.raises(ValueError):
+            self.upconv_layer.backward(d_out)

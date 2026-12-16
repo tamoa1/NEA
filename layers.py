@@ -21,6 +21,8 @@ class layer(ABC):
 
 
 
+
+
 class weighted_layer(layer):
     def __init__(self):
         """
@@ -182,8 +184,6 @@ class conv(weighted_layer):
         dX = dX_pad[:, :, padding:H_pad - padding, padding:W_pad - padding]
         return dX
 
-
-
 class maxpool(layer):
     def __init__(self, pool_size = 2, stride = 2):
         """
@@ -276,7 +276,11 @@ class maxpool(layer):
 
         return dX
 
-                            
+                                
+
+
+
+
 
 class ReLU(layer):
     def forward(self, X):
@@ -305,26 +309,7 @@ class ReLU(layer):
             dX = tensor of the gradients with respect to the outputs of the previous layer with shape (b, C_in, H, W)
         """
 
-        if np.isnan(d_out).any():
-            raise ValueError("input contains undefined values")
-
-        X = self._cached_input
-        dX = np.zeros_like(X)
-
-        B = X.shape[0]
-        C_in = X.shape[1]
-        H = X.shape[2]
-        W = X.shape[3]
-
-        for b in range(B):
-            for c in range(C_in):
-                for h in range(H):
-                    for w in range(W):
-                        if X[b, c, h, w] > 0:
-                            dX[b, c, h, w] = d_out[b, c, h, w]
-
-
-        return dX
+        
 
 
 
@@ -385,66 +370,8 @@ class upconv(weighted_layer):
         return Y
 
     def backward(self, d_out):
-        """
-        INP:
-            d_out = gradient of the loss with respect to the output of the layer with shape (b, C_out, H_out, W_out)
-        OUT:
-            dX = gradient of the loss with respect to the input of the layer with shape (b, C_in, H, W)
-        """
-
-        if np.isnan(d_out).any():
-            raise ValueError("input contains undefined values")
-    
-        X = self._cached_input
-        B = X.shape[0]
-        C_in = X.shape[1]
-        H = X.shape[2]
-        W = X.shape[3]
-
-        C_out = self._W.shape[0]
-        f = self._W.shape[3]
-
-        H_out = H * 2
-        W_out = W * 2
-
-        dX = np.zeros_like(X)
-
-        for b in range(B):
-            for c_out in range(C_out):
-                for h in range(H):
-                    for w in range(W):
-                        h_start = h * 2
-                        w_start = w * 2
-                        window = d_out[b, c_out, h_start: h_start + 2, w_start: w_start + 2]
-
-                        dX[b, :, h, w] += (window * self._W[c_out]).sum(axis=(1, 2))
-                        self._dW[c_out] += (window * X[b, :, h, w][:, None, None])
-                        self._db[c_out] += window.sum()
-
-        return dX
+        return super().backward(d_out)
 
 
-class sigmoid(layer):
-    def forward(self, X):
-        """
-        INP:
-            X = input to the layer with shape (B, C_in, H, W)
-        OUT:
-            Y = output of the sigmoid 
-        """
-        self._cached_input = X
-        Y = 1 / (1 + np.exp(-X))
-        return Y
 
-    def backward(self, d_out):
-        """
-        INP:
-            d_out = gradient of the loss with respect to the output of this layer
-        OUT:
-            dX = gradient of the loss with respect to the input of this layer
-        """
-        X = self._cached_input
-        Y = 1 / (1 + np.exp(-X))
-        dX = d_out * Y * (1 - Y)
-        
-        return dX
+

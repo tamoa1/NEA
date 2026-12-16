@@ -112,4 +112,41 @@ class unet:
         return out
 
     def backward(self, d_out):
+        d = self.sigmoid.backward(d_out)
+        dc9 = self.conv1x1.backward(d)
+
+        #expanding path
+        ds4 = self.conv9.backward(dc9)
+        du4, dc1 = np.split(ds4, [16], axis=1)
+
+        dc8 = self.upconv4.backward(du4)
+        ds3 = self.conv8.backward(dc8)
+        du3, dc2 = np.split(ds3, [32], axis=1)
+
+        dc7 = self.upconv3.backward(du3)
+        ds2 = self.conv7.backward(dc7)
+        du2, dc3 = np.split(ds2, [64], axis=1)
+
+        dc6 = self.upconv2.backward(du2)
+        ds1 = self.conv6.backward(dc6)
+        du1, dc4 = np.split(ds1, [128], axis=1)
+
+        dc5 = self.upconv1.backward(du1)
+
+        #bottleneck
+        dm4 = self.conv5.backward(dc5)
         
+        #contracting path
+        dc4 = self.maxpool4.backward(dm4)
+        dm3 = self.conv4.backward(dc4)
+
+        dc3 = self.maxpool3.backward(dm3)
+        dm2 = self.conv3.backward(dc3)
+
+        dc2 = self.maxpool2.backward(dm2)
+        dm1 = self.conv2.backward(dc2)
+
+        dc1 = self.maxpool1.backward(dm1)
+        dX = self.conv1.backward(dc1)
+
+        return dX

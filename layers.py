@@ -105,10 +105,12 @@ class conv(weighted_layer):
 
         X_pad = np.pad(X, ((0, 0), (0, 0), (self._pad, self._pad), (self._pad, self._pad)), mode='constant', constant_values=0)
 
+        self._cached_input = X_pad
         B = X_pad.shape[0]
         C_in = X_pad.shape[1]
         H_pad = X_pad.shape[2]
         W_pad = X_pad.shape[3]
+        
 
         C_out = self._W.shape[0]
         f_H = self._W.shape[2]
@@ -118,21 +120,14 @@ class conv(weighted_layer):
         W_out = (W_pad - f_W) // self._stride + 1
         Y = np.zeros((B, C_out, H_out, W_out))
 
-        for b in range(B):
-            for c_out in range(C_out):
-                for h in range(H_out):
-                    for w in range(W_out):
-                        h_start = h * self._stride
-                        h_end = h_start + f_H
-                        w_start = w * self._stride
-                        w_end = w_start + f_W
+        windows = np.lib.stride_tricks.sliding_window_view(X_pad, (f_H, f_W), axis=(2, 3))   #shape (b, C_in, H_out, W_out, f_H, f_W)
+        Y = np.einsum('bihwkl,oikl->bohw', windows, self._W) + self._b[:, np.newaxis, np.newaxis]
 
-                        window = X_pad[b, :, h_start:h_end, w_start:w_end]
-
-                        Y[b, c_out, h, w] = np.sum(window * self._W[c_out]) + self._b[c_out]
-
-        self._cached_input = X_pad
         return Y
+
+            
+
+        
 
 
     def backward(self, d_out):
@@ -184,6 +179,8 @@ class conv(weighted_layer):
         dX = dX_pad[:, :, padding:H_pad - padding, padding:W_pad - padding]
         return dX
 
+
+
 class maxpool(layer):
     def __init__(self, pool_size = 2, stride = 2):
         """
@@ -203,6 +200,8 @@ class maxpool(layer):
         Y = output tensor of feature maps with shape (b, C_in, H_out, W_out)
         """
 
+        self._cached_input = X
+
         b = X.shape[0]
         C_in = X.shape[1]
         H = X.shape[2]
@@ -216,17 +215,9 @@ class maxpool(layer):
 
         Y = np.zeros((b, C_in, H_out, W_out))
 
-        for h in range(H_out):
-            for w in range(W_out):
-                h_start = h * self._stride
-                h_end = h_start + self._p
-                w_start = w * self._stride
-                w_end = w_start + self._p
+        windows = np.lib.stride_tricks.sliding_window_view(X, (self._p, self._p), axis=(2, 3))[:, :, ::self._stride, ::self._stride]
+        Y = np.max(windows, axis=(4, 5))
 
-                window = X[:, :, h_start:h_end, w_start:w_end]
-                Y[:, :, h, w] = np.max(window, axis=(2, 3))
-
-        self._cached_input = X
         return Y
 
 
@@ -332,17 +323,18 @@ class upconv(weighted_layer):
         self._dW = np.zeros_like(self._W)
         self._db = np.zeros_like(self._b)
 
-    def forward(self, X):
+    def backward(self, d_out):
         """
         INP:
-            X = input tensor of feature maps with shape (b, C_in, H, W)
+            d_out = gradient of the loss with respect to the output of the layer with shape (b, C_out, H_out, W_out)
         OUT:
-            Y = output tensor of feature maps with hape (b, C_out, H_out, W_out)
+            dX = gradient of the loss with respect to the input of the layer with shape (b, C_in, H, W)
         """
 
-        if np.isnan(X).any():
+        if np.isnan(d_out).any():
             raise ValueError("input contains undefined values")
-
+    
+        X = self._cached_input
         B = X.shape[0]
         C_in = X.shape[1]
         H = X.shape[2]
@@ -354,24 +346,44 @@ class upconv(weighted_layer):
         H_out = H * 2
         W_out = W * 2
 
-        Y = np.zeros((B, C_out, H_out, W_out))
+        dX = np.zeros_like(X)
 
         for b in range(B):
-            for c_out in range(C_out):      #looping through every filter, doing every batch separately   
-                    for h in range(H):
-                        for w in range(W):              #looping through input values 
-                            value = X[b, :, h, w]
-                            new_window = (value[:, None, None] * self._W[c_out]).sum(axis = 0)
-                            h_start = h * 2
-                            w_start = w * 2
-                            Y[b, c_out, h_start: h_start + 2, w_start: w_start + 2] += new_window
-                    Y[b, c_out] += self._b[c_out]
+            for c_out in range(C_out):
+                for h in range(H):
+                    for w in range(W):
+                        h_start = h * 2
+                        w_start = w * 2
+                        window = d_out[b, c_out, h_start: h_start + 2, w_start: w_start + 2]
+
+                        dX[b, :, h, w] += (window * self._W[c_out]).sum(axis=(1, 2))
+                        self._dW[c_out] += (window * X[b, :, h, w][:, None, None])
+                        self._db[c_out] += window.sum()
+
+        return dX
+
+
+class sigmoid(layer):
+    def forward(self, X):
+        """
+        INP:
+            X = input to the layer with shape (B, C_in, H, W)
+        OUT:
+            Y = output of the sigmoid 
+        """
         self._cached_input = X
+        Y = 1 / (1 + np.exp(-X))
         return Y
 
     def backward(self, d_out):
-        return super().backward(d_out)
-
-
-
-
+        """
+        INP:
+            d_out = gradient of the loss with respect to the output of this layer
+        OUT:
+            dX = gradient of the loss with respect to the input of this layer
+        """
+        X = self._cached_input
+        Y = 1 / (1 + np.exp(-X))
+        dX = d_out * Y * (1 - Y)
+        
+        return dX

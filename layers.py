@@ -323,6 +323,43 @@ class upconv(weighted_layer):
         self._dW = np.zeros_like(self._W)
         self._db = np.zeros_like(self._b)
 
+    def forward(self, X):
+        """
+        INP:
+            X = input tensor of feature maps with shape (b, C_in, H, W)
+        OUT:
+            Y = output tensor of feature maps with hape (b, C_out, H_out, W_out)
+        """
+
+        if np.isnan(X).any():
+            raise ValueError("input contains undefined values")
+
+        B = X.shape[0]
+        C_in = X.shape[1]
+        H = X.shape[2]
+        W = X.shape[3]
+
+        C_out = self._W.shape[0]
+        f = self._W.shape[3]
+
+        H_out = H * 2
+        W_out = W * 2
+
+        Y = np.zeros((B, C_out, H_out, W_out))
+
+        for b in range(B):
+            for c_out in range(C_out):      #looping through every filter, doing every batch separately   
+                    for h in range(H):
+                        for w in range(W):              #looping through input values 
+                            value = X[b, :, h, w]
+                            new_window = (value[:, None, None] * self._W[c_out]).sum(axis = 0)
+                            h_start = h * 2
+                            w_start = w * 2
+                            Y[b, c_out, h_start: h_start + 2, w_start: w_start + 2] += new_window
+                    Y[b, c_out] += self._b[c_out]
+        self._cached_input = X
+        return Y
+
     def backward(self, d_out):
         """
         INP:

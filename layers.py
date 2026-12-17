@@ -1,3 +1,5 @@
+from turtle import done
+
 import numpy as np
 from abc import ABC, abstractmethod
 
@@ -121,7 +123,7 @@ class conv(weighted_layer):
         Y = np.zeros((B, C_out, H_out, W_out))
 
         windows = np.lib.stride_tricks.sliding_window_view(X_pad, (f_H, f_W), axis=(2, 3))   #shape (b, C_in, H_out, W_out, f_H, f_W)
-        Y = np.einsum('bihwkl,oikl->bohw', windows, self._W) + self._b[:, np.newaxis, np.newaxis]
+        Y = np.einsum('bihwkl,oikl->bohw', windows, self._W, optimize=True) + self._b[:, np.newaxis, np.newaxis]
 
         return Y
 
@@ -158,22 +160,15 @@ class conv(weighted_layer):
 
         dX_pad = np.zeros_like(X_pad)
 
-        for b in range(B):
-            for c_out in range(C_out):
-                for h in range(H_out):
-                    for w in range(W_out):
-                        h_start = h * self._stride
-                        h_end = h_start + f
-                        w_start = w * self._stride
-                        w_end = w_start + f
+        windows = np.lib.stride_tricks.sliding_window_view(X_pad, (f, f), axis=(2, 3))   #shape (b, C_in, H_out, W_out, f, f)
 
-                        value = d_out[b, c_out, h, w]
-                        window = X_pad[b, :, h_start:h_end, w_start:w_end]
+        self._dW += np.einsum('bohw,bihwkl->oikl', d_out, windows, optimize=True)
+        self._db += d_out.sum(axis=(0, 2, 3))
 
-                        self._dW[c_out] += value * window
-                        self._db[c_out] += value
 
-                        dX_pad[b, :, h_start:h_end, w_start: w_end] += value * self._W[c_out]
+        for k in range(f):
+            for l in range(f):
+                dX_pad[:, :, k:k + H_out, l:l + W_out] += np.einsum('bohw,oi->bihw', d_out, self._W[:, :, k, l], optimize=True)
 
         padding = self._pad
         dX = dX_pad[:, :, padding:H_pad - padding, padding:W_pad - padding]
@@ -242,34 +237,19 @@ class maxpool(layer):
 
         dX = np.zeros_like(X)
 
-        for b in range(B):
-            for c in range(C_in):
-                for h in range(H_out):
-                    for w in range(W_out):
-                        h_start = h * self._stride
-                        w_start = w * self._stride
 
-                        local_max = 0       #no negatives because max pool comes after ReLU
-                        max_h = h_start
-                        max_w = w_start
-
-                        for p_h in range(self._p):
-                            for p_w in range(self._p):
-                                value = X[b, c, h_start + p_h, w_start + p_w]
-                                if  value > local_max:
-                                    local_max = value
-                                    max_h = h_start + p_h
-                                    max_w = w_start + p_w
+        windows = np.lib.stride_tricks.sliding_window_view(X, (self._p, self._p), axis=(2, 3))[:, :, ::self._stride, ::self._stride]
+        window_max = windows.max(axis=(4, 5))
+        done = np.zeros(window_max.shape, dtype=bool)   
 
 
-                        dX[b,c, max_h, max_w] += d_out[b, c, h, w]
-
+        for k in range(self._p):
+            for l in range(self._p):
+                is_max = (windows[:, :, :, :, k, l] == window_max) & ~done
+                dX[:, :, k::self._p, l::self._p] = d_out * is_max
+                done |= is_max
 
         return dX
-
-                                
-
-
 
 
 
@@ -299,7 +279,15 @@ class ReLU(layer):
         OUT:
             dX = tensor of the gradients with respect to the outputs of the previous layer with shape (b, C_in, H, W)
         """
+        X = self._cached_input
+        dX = np.zeros_like(X)
 
+        if np.isnan(d_out).any():
+            raise ValueError("input contains undefined values")
+
+        dX[X > 0] = d_out[X > 0]
+
+        return dX
         
 
 
@@ -334,6 +322,7 @@ class upconv(weighted_layer):
         if np.isnan(X).any():
             raise ValueError("input contains undefined values")
 
+        self._cached_input = X
         B = X.shape[0]
         C_in = X.shape[1]
         H = X.shape[2]
@@ -347,17 +336,13 @@ class upconv(weighted_layer):
 
         Y = np.zeros((B, C_out, H_out, W_out))
 
-        for b in range(B):
-            for c_out in range(C_out):      #looping through every filter, doing every batch separately   
-                    for h in range(H):
-                        for w in range(W):              #looping through input values 
-                            value = X[b, :, h, w]
-                            new_window = (value[:, None, None] * self._W[c_out]).sum(axis = 0)
-                            h_start = h * 2
-                            w_start = w * 2
-                            Y[b, c_out, h_start: h_start + 2, w_start: w_start + 2] += new_window
-                    Y[b, c_out] += self._b[c_out]
-        self._cached_input = X
+        for k in range(2):
+            for l in range(2):
+                Y[:, :, k::2, l::2] += np.einsum('bihw,oi->bohw', X, self._W[:, :, k, l], optimize=True)
+
+
+
+        Y += self._b[None, :, None, None]       
         return Y
 
     def backward(self, d_out):
@@ -385,17 +370,11 @@ class upconv(weighted_layer):
 
         dX = np.zeros_like(X)
 
-        for b in range(B):
-            for c_out in range(C_out):
-                for h in range(H):
-                    for w in range(W):
-                        h_start = h * 2
-                        w_start = w * 2
-                        window = d_out[b, c_out, h_start: h_start + 2, w_start: w_start + 2]
-
-                        dX[b, :, h, w] += (window * self._W[c_out]).sum(axis=(1, 2))
-                        self._dW[c_out] += (window * X[b, :, h, w][:, None, None])
-                        self._db[c_out] += window.sum()
+        for k in range(2):
+            for l in range(2):
+                self._dW[:, :, k, l] += np.einsum('bohw,bihw->oi', d_out[:, :, k::2, l::2], X, optimize=True)
+                dX += np.einsum('bohw,oi->bihw', d_out[:, :, k::2, l::2], self._W[:, :, k, l], optimize=True)
+        self._db += d_out.sum(axis=(0, 2, 3))
 
         return dX
 

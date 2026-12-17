@@ -1,5 +1,6 @@
 import numpy as np
 import librosa as lb
+import loss
 import load_dataset
 import model
 
@@ -37,20 +38,74 @@ def STFT(audio, n_fft=nFFT, hop_length=hop_length):
 
 
 
-chunk_gen = load_dataset.chunk_generator("train", chunk_size)
-X_train, y_train = next(chunk_gen)
+def batch_generator(subset, batch_size):
+    """
+    INP:
+        subset: "train", "test" or "validation"
+        batch_size: number of chunks in each batch
+    OUT:
+        yields (X, y) where
+            X = mix magnitude spectrograms with shape (batch_size, 1, 512, 128)
+            y = drums magnitude spectrograms with shape (batch_size, 1, 512, 128)
+    """
+    X_batch = []
+    y_batch = []
 
-print(X_train.shape)
-print(y_train.shape)
+    for mix_chunk, drums_chunk in load_dataset.chunk_generator(subset, chunk_size):
+        X_batch.append(STFT(mix_chunk)[0][0])
+        y_batch.append(STFT(drums_chunk)[0][0])
 
-magnitudes, phases, final_bins = STFT(X_train)
+        if len(X_batch) == batch_size:
+            X_batch = np.array(X_batch)[:, np.newaxis]
+            y_batch = np.array(y_batch)[:, np.newaxis]
+            yield X_batch, y_batch
 
-print(magnitudes[0].shape)
-print(phases[0].shape)
-print(final_bins[0].shape)
+            X_batch = []
+            y_batch = []
 
-X = magnitudes[0][np.newaxis, np.newaxis, :, :] #turning shape (h,w) into (1,1,h,w)
-unet = model.unet()
-output = unet.forward(X)
-print(output.shape)
 
+
+
+
+
+def train(subset, batch_size, n_epochs, learning_rate):
+    """
+    INP:
+        subset: "train", "test" or "validation"
+        batch_size: number of chunks in each batch
+        n_epochs: number of training epochs
+        learning_rate: learning rate 
+    """
+    unet = model.unet_small()
+    model.load_weights(unet, "weights_epoch1_batch20.npz")
+
+    for epoch in range(n_epochs):
+        batch_count = 0
+        for X_batch, y_batch in batch_generator(subset, batch_size):
+            batch_count += 1
+            mask = unet.forward(X_batch)
+            y_pred = mask * X_batch
+
+            batch_loss = loss.mse(y_batch, y_pred)
+            d_out = loss.mse_gradients(y_batch, y_pred)
+
+            print(f"Batch Loss: {batch_loss}")
+
+            d_out = d_out * X_batch
+
+            unet.backward(d_out)
+
+            
+            loss.gradient_descent(unet.get_param_layers(), learning_rate)
+
+            print(f"epoch {epoch+1} batch number: {batch_count} processed")
+
+            if batch_count % 10 == 0:
+                model.save_weights(unet, f"weights_epoch{epoch+1}_batch{batch_count}.npz")
+
+            
+        print(f"Epoch {epoch+1}/{n_epochs}, Loss: {batch_loss}")
+
+
+
+train("train", batch_size=2, n_epochs=10, learning_rate=0.001)
